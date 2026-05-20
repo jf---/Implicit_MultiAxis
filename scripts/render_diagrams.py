@@ -642,10 +642,10 @@ def render_curvature_regimes() -> None:
 
     fig, axes = plt.subplots(1, 4, figsize=(12, 3.6))
     titles = {
-        "planar":   (r"planar",   r"$K_1 = K_2 = 0$"),
-        "sphere":   (r"sphere",   r"$K_1 = K_2 < 0$"),
-        "cylinder": (r"cylinder", r"$K_1 = 0,\ K_2 \neq 0$"),
-        "saddle":   (r"saddle",   r"$K_1 \cdot K_2 < 0$"),
+        "planar":   (r"planar",   r"$K_G = 0,\ K_H = 0$"),
+        "sphere":   (r"sphere",   r"$K_G > 0,\ K_H \neq 0$"),
+        "cylinder": (r"cylinder", r"$K_G = 0,\ K_H \neq 0$"),
+        "saddle":   (r"saddle",   r"$K_G < 0$"),
     }
     labels = ("a", "b", "c", "d")
     for ax, (name, snap), label in zip(axes, snaps, labels):
@@ -945,6 +945,133 @@ def render_geodesic_curvature() -> None:
     snap.unlink()
 
 
+# ---------------------------------------------------------------------------
+# CVaR vs deterministic CDF (synthetic illustration of §7 row 9)
+# ---------------------------------------------------------------------------
+
+
+def render_cvar_vs_deterministic() -> None:
+    """Illustrate the sealed-prediction hypothesis of Experiment 9.
+
+    Synthetic CDFs: the deterministic-mean design wins on mean but its
+    left tail crosses the failure threshold; the CVaR design accepts a
+    lower mean to push its entire distribution off the threshold. This
+    is exactly the pre-registered predicted shape — the experimental
+    *numbers* are the job of the actual print campaign.
+    """
+    from scipy.stats import norm
+
+    fig, ax = plt.subplots(figsize=(7.4, 4.4))
+
+    loads = np.linspace(300, 900, 600)
+    threshold = 450.0
+
+    # Deterministic: higher mean, wider scatter — small tail mass below threshold.
+    det_mean, det_std = 640.0, 75.0
+    det_cdf = norm.cdf(loads, det_mean, det_std)
+    # CVaR: lower mean, tighter — whole distribution above threshold.
+    cvar_mean, cvar_std = 565.0, 32.0
+    cvar_cdf = norm.cdf(loads, cvar_mean, cvar_std)
+
+    ax.plot(loads, det_cdf, color=ROSE, linewidth=2.4,
+            label=fr"deterministic   $\mu = {det_mean:.0f}$ N,  $\sigma = {det_std:.0f}$ N")
+    ax.plot(loads, cvar_cdf, color=TEAL, linewidth=2.4,
+            label=fr"CVaR$_{{0.05}}$   $\mu = {cvar_mean:.0f}$ N,  $\sigma = {cvar_std:.0f}$ N")
+
+    # Failure threshold + tail callouts.
+    ax.axvline(threshold, color=INK, linestyle="--", linewidth=1.0)
+    ax.text(
+        threshold + 8, 0.92, "failure\nthreshold",
+        fontsize=10, color=INK, va="top",
+    )
+    # Highlight the deterministic left-tail mass below threshold.
+    mask = loads <= threshold
+    ax.fill_between(loads[mask], 0, det_cdf[mask], color=ROSE, alpha=0.18)
+    det_tail_mass = norm.cdf(threshold, det_mean, det_std)
+    ax.annotate(
+        f"deterministic tail\n{det_tail_mass*100:.1f}% failures",
+        xy=(threshold - 8, det_tail_mass * 0.7),
+        xytext=(360, 0.34),
+        arrowprops={"arrowstyle": "->", "color": MUTED, "lw": 0.9},
+        fontsize=10, color=ROSE, ha="center",
+    )
+    # CVaR has effectively zero mass below threshold; call that out.
+    cvar_tail_mass = norm.cdf(threshold, cvar_mean, cvar_std)
+    ax.annotate(
+        f"CVaR tail\n{cvar_tail_mass*100:.2f}%",
+        xy=(490, 0.012),
+        xytext=(550, 0.22),
+        arrowprops={"arrowstyle": "->", "color": MUTED, "lw": 0.9},
+        fontsize=10, color=TEAL, ha="center",
+    )
+
+    ax.set_xlabel("first-crack load  (N)")
+    ax.set_ylabel("empirical CDF")
+    ax.set_xlim([300, 900])
+    ax.set_ylim([0, 1.02])
+    ax.legend(loc="lower right")
+    _save(fig, "cvar_vs_deterministic.png")
+
+
+# ---------------------------------------------------------------------------
+# 9. Cholesky-persistence rank decay (synthetic illustration of Theorem 3)
+# ---------------------------------------------------------------------------
+
+
+def render_cholesky_rank_decay() -> None:
+    """Illustrate Theorem 3's rank-r approximation bound.
+
+    The plot is *synthetic* in the sense that we draw the singular-value
+    decay from the theorem's hypothesis rather than measure it on a trained
+    network. This is honest about its role — a visual restatement of the
+    proof, not an empirical claim. The empirical rank distribution is the
+    job of §7 Experiment 1.
+
+    The model: a stiffness increment of Frobenius norm ``C * delta**2 * L**2``
+    with singular values geometrically decaying at ratio ``rho``. The rank-r
+    Frobenius residual is then approximately ``||DK||_F * rho**(r+1)``.
+    """
+    fig, ax = plt.subplots(figsize=(7.4, 4.4))
+
+    ranks = np.arange(1, 50)
+    rho = 0.50           # geometric singular-value decay ratio
+    C, L = 10.0, 1.0     # constants in Theorem 3's bound
+
+    deltas = [1e-1, 1e-2, 1e-3]
+    colours = [ROSE, TEAL, GOLD]
+    labels = [
+        r"$\delta = 10^{-1}$  (early)",
+        r"$\delta = 10^{-2}$  (mid)",
+        r"$\delta = 10^{-3}$  (late)",
+    ]
+    for delta, colour, lab in zip(deltas, colours, labels):
+        dK_norm = C * delta**2 * L**2
+        residual = dK_norm * rho ** (ranks + 1)
+        ax.semilogy(ranks, residual, color=colour, linewidth=2.0, label=lab)
+
+    # Empirical thresholds the theorem claims.
+    ax.axhline(1e-6, color=INK, linestyle="--", linewidth=0.9)
+    ax.text(
+        2, 1.8e-6, r"residual $\leq 10^{-6}$",
+        fontsize=10, color=INK, va="bottom",
+    )
+    ax.axvline(16, color=MUTED, linestyle="--", linewidth=0.7)
+    ax.text(
+        16.5, 1e-3, r"$r \leq 16$",
+        fontsize=11, color=MUTED, va="center",
+    )
+
+    # The crossing region: "r <= 16 AND delta <= 1e-2 => residual <= 1e-6"
+    ax.axvspan(0, 16, color=GRID, alpha=0.45, zorder=0)
+
+    ax.set_xlabel("update rank  $r$")
+    ax.set_ylabel(r"Frobenius residual  $\|\Delta K - U V^\top\|_F$")
+    ax.set_xlim([0, 49])
+    ax.set_ylim([1e-12, 1.0])
+    ax.legend(loc="upper right")
+    _save(fig, "cholesky_rank_decay.png")
+
+
 if __name__ == "__main__":
     render_cone_sampler()
     render_tangent_circle()
@@ -956,3 +1083,5 @@ if __name__ == "__main__":
     render_curvature_regimes()
     render_collision_schedule()
     render_geodesic_curvature()
+    render_cholesky_rank_decay()
+    render_cvar_vs_deterministic()
