@@ -187,7 +187,7 @@ def add_collision_losses(
     lim_vals = [data.x_lim, data.y_lim, data.z_lim]
 
     col_loss = collision_loss.collision_scalar_loss(
-        batch_input_points, grads, out["scalars"], scalar_field, limVals=lim_vals
+        batch_input_points, grads, out["scalars"], scalar_field, lim_vals=lim_vals
     )["loss"]
     loss, col_record = _accumulate_collision_term(
         loss,
@@ -203,7 +203,7 @@ def add_collision_losses(
         grads,
         out["scalars"],
         scalar_field,
-        limVals=lim_vals,
+        lim_vals=lim_vals,
         n_angles=10,
     )["loss"]
     loss, col_record = _accumulate_collision_term(
@@ -220,7 +220,7 @@ def add_collision_losses(
         grads,
         out["scalars"],
         scalar_field,
-        limVals=lim_vals,
+        lim_vals=lim_vals,
         n_angles=10,
     )["loss"]
     loss, col_record = _accumulate_collision_term(
@@ -238,7 +238,7 @@ def add_collision_losses(
             grads,
             out["scalars"],
             scalar_field,
-            limVals=lim_vals,
+            lim_vals=lim_vals,
         )["loss"]
         loss, col_record = _accumulate_collision_term(
             loss,

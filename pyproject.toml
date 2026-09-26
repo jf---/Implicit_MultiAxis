@@ -52,6 +52,7 @@ pytest-xdist = ">=3.5"
 # degrade to DejaVu on a fresh machine — the trap that bit us in the
 # earlier figure iterations.
 font-ttf-ibm-plex-sans = ">=1.0"
+meshio = ">=5.3.5,<6"
 
 [tool.pixi.pypi-dependencies]
 # pixi resolves torch and libigl via pip so the user gets the right wheel

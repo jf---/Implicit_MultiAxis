@@ -306,7 +306,9 @@ def build_scalar_field(config, checkpoint_path: str, num_layers: int, w0_initial
     """Create a SIREN scalar field and optionally load a checkpoint."""
     scalar_field = SirenNet(3, 128, 1, num_layers, w0_initial=w0_initial, w0=w0).to(config.device)
     if checkpoint_path:
-        checkpoint = torch.load(checkpoint_path)
+        # Shipped checkpoints were saved on CUDA; map onto the resolved device
+        # so CPU and MPS hosts can load them (same as sdfField / checkpoint_display).
+        checkpoint = torch.load(checkpoint_path, map_location=config.device)
         scalar_field.load_state_dict(checkpoint["model_state_dict"])
     return scalar_field
 
@@ -343,14 +345,14 @@ def build_field_bundle(
             w0=config.toolpath_w0,
         )
         if config.load_toolpath_checkpoint and config.toolpath_checkpoint_path:
-            checkpoint2 = torch.load(config.toolpath_checkpoint_path)
+            checkpoint2 = torch.load(config.toolpath_checkpoint_path, map_location=config.device)
             scalar_field2.load_state_dict(checkpoint2["model_state_dict"])
 
     platform = None
     if platform_factory is not None:
         platform = platform_factory(device=config.device, scale=platform_scale).to(config.device)
         if config.load_platform_checkpoint and config.platform_checkpoint_path:
-            checkpoint3 = torch.load(config.platform_checkpoint_path)
+            checkpoint3 = torch.load(config.platform_checkpoint_path, map_location=config.device)
             platform.load_state_dict(checkpoint3["model_state_dict"])
 
     return {
