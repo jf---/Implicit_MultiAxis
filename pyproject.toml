@@ -86,7 +86,7 @@ docs-build = { depends-on = ["_docs-figures"], cmd = "mkdocs build --strict" }
 # be wide. Legacy reference scripts are out of scope for linting.
 [tool.ruff]
 line-length = 120
-extend-exclude = ["examples/inputs/goodCopies", "examples/legacy"]
+extend-exclude = ["examples/inputs/goodCopies", "examples/legacy", "tests/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP"]

@@ -12,6 +12,11 @@ Public API:
   selectable by name. The profile encodes the physical envelope; update
   the entry when the tool shape, nozzle/cutter radius, or required
   clearance changes.
+- :class:`CollisionLossMilling`, :class:`MillingEnvelopeUnit` and
+  :data:`UPSTREAM_MILLING_ENVELOPE` — subtractive (rough-milling) variant,
+  restored from upstream ``main`` (``collison_loss_milling``). Unlike the
+  additive presets, the milling envelope is expressed in the *normalised*
+  coordinate system, exactly as upstream wrote it.
 
 The cone half-angle (``angle`` in :class:`CollisionLoss`) and the per-profile
 distances/radii are in the same unit as the un-normalised mesh; the
@@ -576,3 +581,203 @@ class CollisionLoss:
         in_mask = out_vals["scalars"] < 0
         assert in_mask.shape[-1] == 1
         return in_mask[..., 0]
+
+
+# ---------------------------------------------------------------------------
+# CollisionLossMilling
+# ---------------------------------------------------------------------------
+#
+# Restored from upstream ``main`` (commit 7a93d10, class
+# ``collison_loss_milling``), which this branch's hardening pass had removed
+# as unused because no shipped pipeline called it. It is the subtractive
+# counterpart of CollisionLoss used for the paper's rough-milling case
+# (Dutta et al. 2026, Sec. 4.1.2 / 5.4, Fig. 22).
+#
+# The port is numerically faithful to upstream: every radius, distance,
+# circle sample count and hinge sharpness below is upstream's literal value.
+# tests/test_milling_equivalence.py checks losses, sample points, masks and
+# parameter gradients against a frozen verbatim copy of the upstream class.
+# The only intended numerical difference is the normalisation floor of the
+# shared samplers (DENOM_FLOOR = 1e-10 here, 1e-8 upstream).
+
+
+@dataclass(frozen=True)
+class MillingEnvelopeUnit:
+    """One axisymmetric sampling unit of the milling tool envelope.
+
+    Points are placed on a tangent-plane circle of ``radius`` around the base
+    point (``circle_samples`` spokes, perimeter only) and swept along the
+    layer normal by each of ``distances``.
+
+    Both ``radius`` and ``distances`` are in the *normalised* coordinate
+    system of the field (``(x - mid) / range``, with ``range`` half the
+    largest bounding-box extent of the domain mesh). Multiply by
+    ``range_vals[0]`` to get mesh units; see :meth:`in_mesh_units`.
+    """
+
+    radius: float
+    distances: tuple[float, ...]
+    circle_samples: int = 10
+
+    def in_mesh_units(self, scale: float) -> dict[str, object]:
+        """Radius and axial span in mesh units for a given normalisation scale."""
+        return {
+            "radius": self.radius * scale,
+            "axial_span": (self.distances[0] * scale, self.distances[-1] * scale),
+        }
+
+
+@dataclass(frozen=True)
+class MillingToolEnvelope:
+    """The four sampling units used by :class:`CollisionLossMilling`.
+
+    - ``cutter``: flute footprint; used for both the inter-layer ordering
+      term (L_cla, paper eq. 13) and the cutter/part penetration term.
+    - ``holder`` / ``spindle``: larger coaxial units further up the tool
+      axis; part-penetration only (L_clm, paper eq. 15).
+    - ``far_in``: small probe just beyond the base layer with the ordering
+      sign reversed. Present in upstream but not part of paper eq. 40; the
+      milling pipeline leaves it off by default.
+    """
+
+    cutter: MillingEnvelopeUnit
+    holder: MillingEnvelopeUnit
+    spindle: MillingEnvelopeUnit
+    far_in: MillingEnvelopeUnit
+
+
+UPSTREAM_MILLING_ENVELOPE = MillingToolEnvelope(
+    cutter=MillingEnvelopeUnit(
+        radius=0.085,
+        distances=(0.05, 0.1, 0.15, 0.20, 0.25, 0.3, 0.35, 0.5, 0.55, 0.6, 0.7, 0.8, 1.0),
+    ),
+    holder=MillingEnvelopeUnit(radius=0.29, distances=(0.9, 1.1, 1.2, 1.5, 1.6, 1.7, 1.8)),
+    spindle=MillingEnvelopeUnit(radius=1.00, distances=(1.9, 2.0, 2.1, 2.2, 2.3)),
+    far_in=MillingEnvelopeUnit(radius=0.025, distances=(0.1, 0.2, 0.4, 0.5)),
+)
+"""Upstream's milling envelope, verbatim, in normalised units."""
+
+
+class CollisionLossMilling:
+    """Subtractive (rough-milling) collision loss.
+
+    The layer field ``f`` increases outward from the part and material is
+    removed in decreasing ``f``: with the tool tip at ``x`` and its axis along
+    ``grad f(x)``, stock at ``y`` is still present when ``f(y) < f(x)``.
+
+    - :meth:`collision_scalar_loss_in_layer1` — tool samples must not sit in
+      material that is still present (L_cla, paper eq. 13), evaluated only
+      outside the part (``sdf > 0``) and inside the domain box.
+    - :meth:`collision_scalar_loss_in_model1` / ``2`` / ``3`` — cutter, holder
+      and spindle samples must stay outside the target part (L_clm, paper
+      eq. 15).
+    - :meth:`collision_scalar_loss_far_in` — upstream's reversed-sign probe;
+      not in paper eq. 40.
+
+    The part SDF (a trained :class:`sdfField.SDFModel` checkpoint) is required
+    by every term except ``far_in``.
+    """
+
+    def __init__(
+        self,
+        device: str = "cuda",
+        model_load_path: str | None = None,
+        envelope: MillingToolEnvelope = UPSTREAM_MILLING_ENVELOPE,
+    ) -> None:
+        # Upstream's constructor also built a cone-direction seed and a
+        # dist_vals tensor that none of the milling terms read; they are not
+        # carried over.
+        self.device = device
+        self.envelope = envelope
+        self.sdf_model: SDFModel | None = None
+        if model_load_path:
+            self.sdf_model = SDFModel(device=device, model_load_path=model_load_path)
+
+    # ----- internal helpers -------------------------------------------------
+
+    def _unit_samples(self, points: torch.Tensor, grads: torch.Tensor, unit: MillingEnvelopeUnit) -> torch.Tensor:
+        """Tangent-circle footprint of ``unit`` swept along the layer normal."""
+        base = sample_tangent_circle(points, grads, unit.circle_samples, unit.radius)
+        distances = torch.tensor(unit.distances, dtype=torch.float32, device=points.device)
+        return sample_along_gradient(base, grads, distances)
+
+    def _require_sdf(self, term: str) -> SDFModel:
+        if self.sdf_model is None:
+            raise RuntimeError(f"{term} needs the part SDF; pass model_load_path to CollisionLossMilling")
+        return self.sdf_model
+
+    def _part_penetration(
+        self, points: torch.Tensor, grads: torch.Tensor, unit: MillingEnvelopeUnit, lim_vals, term: str
+    ) -> dict:
+        """Penalise envelope samples inside the part (``sdf < 0``)."""
+        sample_points = self._unit_samples(points, grads, unit)
+        sdf_at_samples = self._require_sdf(term).predict_outs(sample_points)["scalars"]
+        in_mask = self.lim_model(sample_points, lim_vals)
+        ms_error, error_mask = CollisionLoss._violation_loss(-sdf_at_samples, in_mask, squeeze_last=True)
+        return {"loss": ms_error, "samples": sample_points, "mask": error_mask, "in_mask": in_mask}
+
+    # ----- collision losses -------------------------------------------------
+
+    def collision_scalar_loss_far_in(
+        self,
+        points: torch.Tensor,
+        grads: torch.Tensor,
+        scalars: torch.Tensor,
+        scalarField,
+        lim_vals=(1.0, 1.0, 1.0),
+    ) -> dict:
+        """Upstream's reversed-sign probe just beyond the base layer (not in eq. 40)."""
+        sample_points = self._unit_samples(points, grads, self.envelope.far_in)
+        scalar_at_samples = scalarField(sample_points)["scalars"]
+        scalars_at_base = scalars.unsqueeze(1).unsqueeze(2)
+        errors = scalar_at_samples - scalars_at_base
+
+        in_mask = self.lim_model(sample_points, lim_vals)
+        ms_error, error_mask = CollisionLoss._violation_loss(errors, in_mask, squeeze_last=True)
+        return {"loss": ms_error, "samples": sample_points, "mask": error_mask, "in_mask": in_mask}
+
+    def collision_scalar_loss_in_layer1(
+        self,
+        points: torch.Tensor,
+        grads: torch.Tensor,
+        scalars: torch.Tensor,
+        scalarField,
+        lim_vals=(1.0, 1.0, 1.0),
+    ) -> dict:
+        """Inter-layer ordering (L_cla): cutter samples outside the part must
+        not lie in material that is still present (``f(y) < f(x)``)."""
+        sdf_model = self._require_sdf("collision_scalar_loss_in_layer1")
+        sample_points = self._unit_samples(points, grads, self.envelope.cutter)
+        # Upstream also evaluated the SDF at these samples into an unused
+        # local; that dead computation is dropped here.
+        scalar_at_samples = scalarField(sample_points)["scalars"]
+        scalars_at_base = scalars.view(-1, 1, 1, 1)
+        errors = scalars_at_base - scalar_at_samples
+
+        in_mask = self.lim_model(sample_points, lim_vals)
+        outside_part = sdf_model.predict_outs(sample_points)["scalars"] > 0
+        assert outside_part.shape[-1] == 1
+        in_mask = in_mask * outside_part[..., 0]
+        ms_error, error_mask = CollisionLoss._violation_loss(errors, in_mask, squeeze_last=True)
+        return {"loss": ms_error, "samples": sample_points, "mask": error_mask, "in_mask": in_mask}
+
+    def collision_scalar_loss_in_model1(self, points, grads, scalars, scalarField, lim_vals=(1.0, 1.0, 1.0)) -> dict:
+        """Cutter-footprint part penetration (L_clm, small unit)."""
+        return self._part_penetration(points, grads, self.envelope.cutter, lim_vals, "collision_scalar_loss_in_model1")
+
+    def collision_scalar_loss_in_model2(self, points, grads, scalars, scalarField, lim_vals=(1.0, 1.0, 1.0)) -> dict:
+        """Holder part penetration (L_clm, medium unit)."""
+        return self._part_penetration(points, grads, self.envelope.holder, lim_vals, "collision_scalar_loss_in_model2")
+
+    def collision_scalar_loss_in_model3(self, points, grads, scalars, scalarField, lim_vals=(1.0, 1.0, 1.0)) -> dict:
+        """Spindle part penetration (L_clm, large unit)."""
+        return self._part_penetration(points, grads, self.envelope.spindle, lim_vals, "collision_scalar_loss_in_model3")
+
+    # ----- masks ------------------------------------------------------------
+
+    def lim_model(self, points: torch.Tensor, lim_vals) -> torch.Tensor:
+        """Axis-aligned normalised-domain mask used before averaging errors."""
+        x_mask = torch.abs(points[..., 0]) < lim_vals[0]
+        y_mask = torch.abs(points[..., 1]) < lim_vals[1]
+        z_mask = torch.abs(points[..., 2]) < lim_vals[2]
+        return x_mask * y_mask * z_mask
