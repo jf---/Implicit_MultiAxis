@@ -75,6 +75,17 @@ class CommonTrainingConfig:
     collision_sample_count: int = 20
     collision_angle_degrees: float = 61.0
 
+    # Rough milling (examples/milling_pipeline.py). The stock is the part's
+    # axis-aligned bounding box ("milled from a bounding block", paper Fig. 22),
+    # which also makes the field and SDF normalisations coincide. Layers are
+    # initialised as a planar height field along ``planar_init_axis`` (tool
+    # approaching from +axis) by fitting the SIREN before collision training.
+    milling_part_clearance: float = 0.0
+    planar_init_axis: int = 1
+    planar_init_epochs: int = 300
+    planar_init_learning_rate: float = 1e-4
+    planar_init_checkpoint_path: str = ""
+
     # Toolpath loss weights use the original staged update schedule.
     toolpath_gradient_norm_weight_initial: float = 2e0
     toolpath_curvature_weight_initial: float = 1e-3
@@ -110,6 +121,8 @@ class CommonTrainingConfig:
     use_toolpath_loss: bool = True
     use_stress_loss: bool = True
     use_platform_loss: bool = True
+    # Upstream's reversed-sign milling probe; not part of paper eq. 40.
+    use_milling_far_in_loss: bool = False
 
     show_boundary_preview: bool = False
     show_stress_preview: bool = False

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from itertools import cycle
 
+import igl
 import numpy as np
+import pyvista as pv
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
+from sdfField import normalization_tensors as sdf_normalization_tensors
 from shared_utils import (
     build_sdf_masked_grid,
     load_mesh_pair,
@@ -360,3 +363,85 @@ def build_field_bundle(
         "scalar_field2": scalar_field2,
         "platform": platform,
     }
+
+
+def load_milling_geometry_bundle(config) -> dict:
+    """Load the rough-milling domain: stock box minus part (paper eq. 14 setup).
+
+    ``config.surface_mesh_path`` is the target part H. The stock M is H's
+    axis-aligned bounding box (the paper's "bounding block", Fig. 22), and the
+    optimisation domain Omega = M - H is sampled on a regular grid of
+    ``config.grid_spacing`` keeping points with part SDF above
+    ``config.milling_part_clearance`` (mesh units).
+
+    Normalisation is taken from the stock box, which equals the part's bounds,
+    so points line up with an SDF trained by ``sdfField.py train`` on the same
+    part mesh; the bundle carries a check of that.
+    """
+    part = pv.read(config.surface_mesh_path)
+    vertices, faces, mins, maxs = mesh_vertices_faces_bounds(part)
+
+    axes = [np.arange(mins[i], maxs[i], config.grid_spacing) for i in range(3)]
+    grid = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+    part_sdf = igl.signed_distance(grid, vertices, faces)[0]
+    domain_points = grid[part_sdf > config.milling_part_clearance]
+
+    mid_vals, range_vals = normalization_tensors(mins, maxs, config.device)
+    sdf_mid, sdf_range = sdf_normalization_tensors(mins, maxs, device=config.device)
+    if not (torch.allclose(mid_vals, sdf_mid) and torch.allclose(range_vals, sdf_range)):
+        raise ValueError("milling domain and part-SDF normalisations differ; the SDF would be queried off-frame")
+
+    input_points = shuffled_tensor_from_points(domain_points, config.max_input_points, config.device)
+    input_points = normalize_points(input_points, mid_vals, range_vals)
+    x_lim, y_lim, z_lim = torch.max(input_points, dim=0)[0]
+
+    return {
+        "mesh": part,
+        "stock_bounds": (mins, maxs),
+        "domain_point_count": int(domain_points.shape[0]),
+        "input_points": input_points,
+        "mid_vals": mid_vals,
+        "range_vals": range_vals,
+        "x_lim": x_lim,
+        "y_lim": y_lim,
+        "z_lim": z_lim,
+    }
+
+
+def fit_planar_field(
+    scalar_field: SirenNet,
+    points: torch.Tensor,
+    axis: int,
+    epochs: int,
+    learning_rate: float,
+    batch_size: int = 2000,
+) -> list[float]:
+    """Fit ``scalar_field`` to the height field ``f(x) = x[axis]`` in place.
+
+    This is the planar initialisation the paper uses for milling (and the
+    planar 2.5D baseline of Fig. 22(b1)): level sets are planes normal to
+    ``axis`` and the tool, along ``grad f``, approaches from ``+axis``. Both
+    the value and the gradient are matched so the field starts as a clean
+    height field rather than an arbitrary monotone one.
+
+    Returns the per-epoch mean loss.
+    """
+    target_grad = torch.zeros(3, dtype=points.dtype, device=points.device)
+    target_grad[axis] = 1.0
+    optimizer = torch.optim.Adam(scalar_field.parameters(), lr=learning_rate)
+    loader = DataLoader(points.detach(), batch_size=batch_size, shuffle=True)
+    history = []
+    for _ in range(epochs):
+        total, count = 0.0, 0
+        for batch in loader:
+            batch = batch.requires_grad_(True)
+            values = scalar_field(batch, compute_grads=False)["scalars"][:, 0]
+            grads = torch.autograd.grad(values.sum(), batch, create_graph=True)[0]
+            loss = torch.mean((values - batch[:, axis]) ** 2) + torch.mean(torch.sum((grads - target_grad) ** 2, dim=1))
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            total += float(loss.detach())
+            count += 1
+        history.append(total / max(count, 1))
+    return history

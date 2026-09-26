@@ -47,6 +47,16 @@ Run the toolpath-alignment workflow (T-bracket Model):
 python examples/toolpath_alignment_pipeline.py examples/configs/toolpath_alignment_config.json
 ```
 
+Run the rough-milling workflow (Cup model, paper Fig. 22):
+
+```bash
+pixi run sdf-cup       # once: SIREN SDF of examples/inputs/cupNew.obj
+pixi run milling-cup   # planar init -> milling collision optimisation -> violations.json
+```
+
+See `reproduce.md` ("Rough milling — Cup") for what the milling run
+restores from upstream and how to read its output.
+
 
 ## Loss Switches
 

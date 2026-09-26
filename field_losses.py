@@ -394,3 +394,46 @@ def compute_stress_losses(
     cross_record = _STRESS_WEIGHT * stress_loss2.detach()
     tp_record = _STRESS_WEIGHT * stress_loss4.detach()
     return total_loss, layer_record, cross_record, tp_record
+
+
+MILLING_COLLISION_TERMS: tuple[tuple[str, str], ...] = (
+    ("in_layer1", "collision_scalar_loss_in_layer1"),
+    ("in_model1", "collision_scalar_loss_in_model1"),
+    ("in_model2", "collision_scalar_loss_in_model2"),
+    ("in_model3", "collision_scalar_loss_in_model3"),
+)
+"""The milling collision terms of paper eq. 40: inter-layer ordering (L_cla)
+plus cutter / holder / spindle part penetration (L_clm)."""
+
+
+def milling_collision_term_names(config) -> tuple[tuple[str, str], ...]:
+    """Terms enabled for this config; upstream's ``far_in`` probe is opt-in."""
+    if loss_enabled(config, "use_milling_far_in_loss"):
+        return (*MILLING_COLLISION_TERMS, ("far_in", "collision_scalar_loss_far_in"))
+    return MILLING_COLLISION_TERMS
+
+
+def add_milling_collision_losses(
+    loss: torch.Tensor,
+    batch_input_points: torch.Tensor,
+    out: dict,
+    grads: torch.Tensor,
+    scalar_field,
+    milling_loss,
+    data,
+    config,
+    epoch: int,
+) -> tuple[torch.Tensor, torch.Tensor | int]:
+    """Add the weighted milling collision terms (paper eq. 40, w_cl 8e3 -> 4e4)."""
+    if not loss_enabled(config, "use_collision_loss"):
+        return loss, 0
+
+    col_record = torch.zeros((), dtype=torch.float32)
+    lim_vals = [data.x_lim, data.y_lim, data.z_lim]
+    weight = collision_weight(epoch, *_COLLISION_SCHEDULE_FAR)
+    for name, method in milling_collision_term_names(config):
+        term = getattr(milling_loss, method)(
+            batch_input_points, grads, out["scalars"], scalar_field, lim_vals=lim_vals
+        )["loss"]
+        loss, col_record = _accumulate_collision_term(loss, col_record, term, weight, name, epoch)
+    return loss, col_record

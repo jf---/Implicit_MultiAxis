@@ -13,6 +13,7 @@ import pyvista as pv
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
+from repro import resolve_device
 from siren_pytorch import SirenNet
 
 
@@ -376,7 +377,9 @@ def parse_args():
     train_parser = subparsers.add_parser("train", help="Train an SDF checkpoint from a mesh.")
     train_parser.add_argument("mesh_path", help="Surface mesh path readable by PyVista.")
     train_parser.add_argument("--save-path", default="./outSDF.pt", help="Output checkpoint path.")
-    train_parser.add_argument("--device", default="cuda", help="Torch device, such as cuda or cpu.")
+    train_parser.add_argument(
+        "--device", default="cuda", help="Torch device: auto (cuda > mps > cpu), cuda, mps or cpu."
+    )
     train_parser.add_argument("--learning-rate", type=float, default=1e-5, help="Adam learning rate.")
     train_parser.add_argument("--epochs", type=int, default=60, help="Training epoch count.")
     train_parser.add_argument("--batch-size", type=int, default=3000, help="Training batch size.")
@@ -399,7 +402,7 @@ def main():
         train_sdf_from_mesh(
             args.mesh_path,
             args.save_path,
-            device=args.device,
+            device=str(resolve_device(args.device)),
             learning_rate=args.learning_rate,
             epoch_count=args.epochs,
             batch_size=args.batch_size,

@@ -15,7 +15,7 @@ This document describes what you can — and cannot — reproduce from the publi
 | Configs | `examples/configs/support_free_config.json`, `examples/configs/toolpath_alignment_config.json` | Hyperparameters for the two shipped experiments |
 | Stress data | `examples/inputs/stress_T_full.txt` | Used by the toolpath-alignment experiment |
 
-What does **not** ship: configs / tool-geometry / SDFs / stress files for any other mesh in the paper. `examples/inputs/` contains 90+ files for clip, dyson, cupNew, freeCake, BodyS, sharpBar, etc., but only fertility and T-bracket have wired-up configs.
+What does **not** ship: configs / tool-geometry / SDFs / stress files for any other mesh in the paper. `examples/inputs/` contains 90+ files for clip, dyson, cupNew, freeCake, BodyS, sharpBar, etc., but only fertility and T-bracket have wired-up configs upstream. This fork adds the rough-milling Cup (see "Rough milling — Cup" below); its SDF is trained locally with `pixi run sdf-cup`.
 
 ## Prerequisites
 
@@ -96,6 +96,62 @@ Outputs land in `examples/outputs/<output_dir>/`:
 Bit-exact reproduction of the *originally-shipped* checkpoints is still not possible — they predate seed control. But two `pixi run support-free` invocations on the same M1 Max with the same seed now produce identical checkpoints.
 
 For bit-exact reproducibility on CUDA, additionally export `CUBLAS_WORKSPACE_CONFIG=:4096:8` before the run; cuBLAS atomics are otherwise non-deterministic.
+
+## Rough milling — Cup (paper Sec. 7.4, Fig. 22)
+
+```bash
+pixi run sdf-cup       # part SDF -> examples/checkpoints/cupNewSDF.pt
+pixi run milling-cup   # -> examples/outputs/milling_cupNew/
+```
+
+**What is upstream's and what is ours.** The collision loss is upstream's
+`collison_loss_milling` (commit `7a93d10`), which the hardening pass had
+removed as unused; it is restored as `CollisionLossMilling` with every radius,
+distance and hinge constant unchanged. `tests/test_milling_equivalence.py`
+checks losses, sample points, masks and parameter gradients against a frozen
+copy of the upstream class (pinned by git blob id). Upstream never shipped a
+milling pipeline, config or Cup SDF; `examples/milling_pipeline.py` and
+`examples/configs/milling_cup_config.json` are this fork's wiring of paper
+eq. 40 around that loss.
+
+**Which Cup.** Fig. 22 is `cupNew.obj`: the 80 × 100 × 80 mm goblet (Table 2
+lists the Cup at 100 mm). `cupNew_modelSurf.obj` is its half section, used for
+the cut-away views. The `Cup_*` files (a squatter 54 mm goblet with a convex
+hull and a tet mesh) are a different model. The stock is the part's bounding
+box ("milled from a bounding block"), the tool enters from +Y.
+
+**Tool, in millimetres.** Upstream's envelope is written in normalised units;
+with the stock box as domain one unit is 49.97 mm:
+
+| Unit | Radius | Span along the tool axis | Role |
+|---|---|---|---|
+| cutter | 4.25 mm | 2.5 – 50 mm | ordering (L_cla) and part penetration (L_clm) |
+| holder | 14.5 mm | 45 – 90 mm | part penetration (L_clm) |
+| spindle nose | 50 mm | 95 – 115 mm | part penetration (L_clm) |
+
+These are sampling radii (ten spokes on each circle's perimeter), which the
+paper describes as slightly offset outward from the physical tool.
+
+**Where each setting comes from.**
+
+| Setting | Value | Source |
+|---|---|---|
+| layer weights w_lds, w_lcr | 2.0, 0.2 | paper Table 1, row L_MLC |
+| collision weight | 8e3 → 1.6e4 → 4e4 at epochs 200 / 300 | Table 1 (8000 → 40000); schedule as in the shipped pipelines |
+| learning rate | 4e-6, ×0.4 every 150 epochs | paper Sec. 6.4 |
+| SIREN | 10 × 128, ω₀ = ω = 5.0 | Sec. 6.1; ω = 0.1 × geometric scale (50) |
+| domain grid | 2.37 mm → 38,301 points | chosen to match Table 2 (37,970); the paper's exact grid convention is not stated |
+| planar init | SIREN fitted to f = y (value + gradient), 300 epochs | Sec. 7.4 starts from planar height-field layers; the fit procedure is ours |
+| epochs | 400 | not stated for milling; covers all three collision-weight phases |
+| `far_in` term | off | present in upstream's class, not in paper eq. 40 |
+| SDF | 150 epochs, 0.5 mm grid | Sec. 6.2 gives 150 epochs; 0.5 mm instead of the CLI's 0.2 mm default keeps it at ~6 M samples |
+
+**Reading the output.** `violations.json` holds one row per collision term
+before training (the planar field, i.e. Fig. 22(b1/b2)) and after: violating
+envelope samples, evaluated samples, and domain points with at least one
+violation. The reproduction passes when the planar row shows cutter and holder
+penetration (Fig. 22(b2)) and the final row has zero violating points for all
+four terms — the paper's collision-free claim, measured by its own loss.
 
 ## Tier 2 — reproduce any other figure from the paper
 

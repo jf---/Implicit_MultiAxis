@@ -1,6 +1,6 @@
 """End-to-end dry runs of the training pipelines on CPU.
 
-One batch of one epoch through a pipeline, from config to written
+One batch of one epoch through each pipeline, from config to written
 outputs. Unit tests cover the loss terms; these catch the wiring between
 them. Each of the following broke ``pixi run support-free`` on this branch
 while the rest of the suite stayed green:
@@ -28,6 +28,7 @@ EXAMPLES = ROOT / "examples"
 if str(EXAMPLES) not in sys.path:
     sys.path.insert(0, str(EXAMPLES))
 
+from sdfField import build_sdf_network, save_sdf_checkpoint
 from training_dataclasses import load_config
 
 
@@ -68,3 +69,30 @@ def test_support_free_pipeline_dry_run(tmp_path, in_repo_root):
 
     assert len(records["total"]) == 1
     assert (tmp_path / "out" / "losses" / "loss_collision.txt").exists()
+
+
+def test_milling_pipeline_dry_run(tmp_path, in_repo_root):
+    import milling_pipeline
+
+    # An untrained SDF network exercises the same code path as a trained one.
+    sdf_path = tmp_path / "part_sdf.pt"
+    save_sdf_checkpoint(build_sdf_network("cpu"), sdf_path)
+    config = load_config(
+        _dry_run_config(
+            tmp_path,
+            EXAMPLES / "configs" / "milling_cup_config.json",
+            sdf_checkpoint_path=str(sdf_path),
+            max_input_points=300,
+            input_batch_target_size=50,
+            planar_init_epochs=1,
+        )
+    )
+    _, data, records, reports = milling_pipeline.run_training(config)
+
+    assert data.domain_point_count > data.input_points.shape[0] == 300
+    assert len(records["total"]) == 1
+    assert set(reports) == {"initial", "epoch_00001"}
+    assert set(reports["initial"]) == {"in_layer1", "in_model1", "in_model2", "in_model3"}
+    written = json.loads((tmp_path / "out" / "violations.json").read_text())
+    assert written["initial"]["in_model1"]["domain_points"] == 300
+    assert (tmp_path / "out" / "checkpoints" / "milling_planar_init.pt").exists()
